@@ -165,7 +165,7 @@ export function drawPaper(c, page, dark) {
 }
 /** Underline styles: drawn straight from the first point of the stroke to the last. */
 function drawRule(c, it, col) {
-  const a = it.pts[0], z = it.pts.at(-1), len = Math.hypot(z[0] - a[0], z[1] - a[1]), lw = Math.max(2.5, it.s * 0.16), A = it.s * 0.2;
+  const a = it.pts[0], z = it.pts.at(-1), len = Math.hypot(z[0] - a[0], z[1] - a[1]), lw = Math.max(2.5, it.s * 0.16), A = Math.max(1, it.s * 0.2);
   c.save(); c.translate(a[0], a[1]); c.rotate(Math.atan2(z[1] - a[1], z[0] - a[0])); c.strokeStyle = col; c.lineWidth = lw; c.lineCap = c.lineJoin = 'round'; c.beginPath();
   if (it.k === 'dash') { c.setLineDash([lw * 3.5, lw * 3]); c.moveTo(0, 0); c.lineTo(len, 0); }
   if (it.k === 'double') { c.moveTo(0, -lw * 1.2); c.lineTo(len, -lw * 1.2); c.moveTo(0, lw * 1.2); c.lineTo(len, lw * 1.2); }

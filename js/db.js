@@ -86,11 +86,14 @@ function check(head) {
   });
   const range = (v, lo, hi) => { if (!(Number.isFinite(v) && v >= lo && v <= hi)) bad(); };
   const item = i => {
-    str(i, ['t'], ['c', 'text', 'k', 'file']); for (const k of ['s', 'x', 'y', 'w', 'h', 'x1', 'y1', 'x2', 'y2']) if (i[k] != null) range(i[k], -1e5, 1e5);
+    str(i, ['t'], ['c', 'text', 'k', 'file']); const need = { pen: ['s'], hl: ['s'], tape: ['s', 'x1', 'y1', 'x2', 'y2'], text: ['s', 'x', 'y', 'w'], img: ['x', 'y', 'w', 'h'], stk: ['x', 'y', 'w', 'h'] }[i.t]; if (!need) bad();
+    for (const k of ['s', 'w', 'h']) if (i[k] != null || need.includes(k)) range(i[k], 0.1, 1e4);
+    for (const k of ['x', 'y', 'x1', 'y1', 'x2', 'y2']) if (i[k] != null || need.includes(k)) range(i[k], -1e5, 1e5);
+    if (i.t === 'img') str(i, ['file']); if (i.t === 'text') str(i, ['text']); if (i.t === 'stk') str(i, ['k']);
     if (i.t === 'pen' || i.t === 'hl') { if (!i.pts?.length) bad(); list(i.pts, p => { if (!Array.isArray(p)) bad(); range(p[0], -1e5, 1e5); range(p[1], -1e5, 1e5); }); }
   };
   list(head.pages, p => {
-    str(p, ['id', 'nb'], ['paper']); range(p.w, 1, 5000); range(p.h, 1, 1e5);
+    str(p, ['id', 'nb'], ['paper']); range(p.w, 1, 5000); range(p.h, 1, 1e5); if (p.pdf != null) { str(p.pdf, ['file']); if (!Number.isInteger(p.pdf.i) || p.pdf.i < 0) bad(); }
     if (p.y != null) range(p.y, 1900, 3000); if (p.m != null) range(p.m, 0, 11);
     // One damaged drawing must not cost someone the whole backup.
     list(p.items, () => {}); p.items = p.items.filter(i => { try { item(i); return true; } catch { return false; } });
