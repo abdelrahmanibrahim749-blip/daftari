@@ -69,10 +69,29 @@ export async function backup() {
   const len = new DataView(new ArrayBuffer(4)); len.setUint32(0, json.length);
   return new Blob([MAGIC, len.buffer, json, ...parts], { type: 'application/octet-stream' });
 }
+/** A backup may come from anyone, so check every value the screens use before saving any of it. */
+function check(head) {
+  const bad = () => { throw new Error('bad backup'); };
+  const str = (o, req, opt = []) => { if (!o || typeof o !== 'object' || Array.isArray(o)) bad(); for (const k of req) if (typeof o[k] !== 'string') bad(); for (const k of opt) if (o[k] != null && typeof o[k] !== 'string') bad(); };
+  const nums = (o, ...ks) => { for (const k of ks) if (o[k] != null && !Number.isFinite(o[k])) bad(); };
+  const list = (v, fn) => { if (!Array.isArray(v)) bad(); v.forEach(fn); };
+  str(head, []);
+  list(head.files, f => { str(f, ['id'], ['type']); if (!Number.isSafeInteger(f.size) || f.size < 0) bad(); });
+  list(head.folders, f => { str(f, ['id', 'name'], ['color']); nums(f, 'created'); if (f.color && !/^#[0-9a-f]{6}$/i.test(f.color)) delete f.color; });
+  list(head.notebooks, n => {
+    str(n, ['id'], ['name', 'folder', 'paper', 'kind', 'thumb']); nums(n, 'cover', 'created', 'updated', 'at', 'trash');
+    list(n.pageIds, i => typeof i === 'string' || bad());
+    if (n.recs != null) list(n.recs, r => { str(r, ['file']); nums(r, 'at', 'dur'); });
+    if (n.thumb && !/^data:image\/(jpeg|png);base64,[a-z0-9+/=]+$/i.test(n.thumb)) delete n.thumb;
+  });
+  list(head.pages, p => { str(p, ['id', 'nb'], ['paper']); nums(p, 'w', 'h', 'y', 'm'); list(p.items, i => { str(i, ['t'], ['c', 'text', 'k']); nums(i, 's', 'x', 'y', 'w', 'h'); }); });
+  list(head.cards, c => { str(c, ['id', 'nb', 'front', 'back']); });
+}
 export async function restore(file) {
   if (await file.slice(0, 8).text() !== MAGIC) throw new Error('not a backup');
   const n = new DataView(await file.slice(8, 12).arrayBuffer()).getUint32(0);
   const head = JSON.parse(await file.slice(12, 12 + n).text());
+  check(head);
   let at = 12 + n;
   if (at + head.files.reduce((a, f) => a + f.size, 0) !== file.size) throw new Error('incomplete backup');
   for (const f of head.files) {

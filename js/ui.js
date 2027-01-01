@@ -8,7 +8,7 @@ export function h(sel, props, ...kids) {
   if (tag === 'button') el.type = 'button';
   for (const [k, v] of Object.entries(props)) {
     if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    if (/^on/i.test(k)) { if (typeof v === 'function') el.addEventListener(k.slice(2), v); }
     else if (k === 'style') el.style.cssText = v;
     else if (k === 'value' || k === 'checked') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
