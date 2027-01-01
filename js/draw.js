@@ -204,9 +204,10 @@ export function drawItem(c, it, dark) {
 }
 const ORDER = ['img', 'hl', 'pen', 'stk', 'text', 'tape'];
 export function drawItems(c, items, dark) { for (const k of ORDER) for (const it of items) if (it.t === k) drawItem(c, it, dark); }
-export function drawPage(c, page, pdf, dark = false) {
+export function drawPage(c, page, pdf, dark = false, sharp = null) {
   dark &&= !page.pdf; drawPaper(c, page, dark);
   if (pdf) c.drawImage(pdf, 0, 0, page.w, page.h);
+  if (sharp?.page === page) c.drawImage(sharp.cv, sharp.x, sharp.y, sharp.w, sharp.h);
   c.save(); c.beginPath(); c.rect(0, 0, page.w, page.h); c.clip(); drawItems(c, page.items, dark); c.restore();
 }
 export async function thumb(page, w, canvas = document.createElement('canvas'), dark = false) {

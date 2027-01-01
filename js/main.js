@@ -154,6 +154,7 @@ async function importPdf() {
 }
 
 function settings() {
+  const ver = h('p.fine'); window.caches?.keys().then(k => { const v = k.find(x => x.startsWith('daftari-')); if (v) ver.textContent = t('version', { x: v.slice(8, 14) }); }).catch(() => {});
   sheet(t('settings'), close => [
     h('h3', t('language')), seg([['ar', 'العربية'], ['en', 'English']], lang, l => { setLang(l); close(); route(); }, t('language')),
     h('h3', t('theme')), seg([['auto', t('auto')], ['light', t('light')], ['dark', t('dark')]], theme(), applyTheme, t('theme')),
@@ -167,7 +168,7 @@ function settings() {
       try { toast(t('restored', { x: await db.restore(f) })); } catch (e) { console.error(e); toast(t(e.name === 'QuotaExceededError' ? 'saveFail' : 'badBackup'), 5000); }
       library();
     }),
-    h('p.fine', t('offline')), h('p.fine', t('credit')),
+    h('p.fine', t('offline')), h('p.fine', t('credit')), ver,
   ]);
 }
 
@@ -177,7 +178,16 @@ await Promise.all(['400 20px "Readex Pro"', '700 20px "Baloo Bhaijaan 2"'].flatM
 addEventListener('hashchange', route);
 await route();
 navigator.storage?.persist?.().catch(() => {});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('offline mode unavailable', e));
+// A new version is used straight away: now if the library is showing, otherwise on the way back to it. Writing is never interrupted.
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller; let fresh = false;
+  const idle = () => !location.hash.slice(2) && !document.querySelector('dialog[open]');
+  const renew = () => { if (fresh && idle()) { fresh = false; sessionStorage.setItem('updated', '1'); location.reload(); } };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { fresh = true; renew(); } });
+  addEventListener('hashchange', () => setTimeout(renew, 400));
+  navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update().catch(() => {}); })).catch(e => console.warn('offline mode unavailable', e));
+  if (sessionStorage.getItem('updated')) { sessionStorage.removeItem('updated'); toast(t('updated'), 2500); }
+}
 const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 if (ios && !navigator.standalone && !localStorage.getItem('hint')) {
   sheet(t('installTitle'), close => [h('p.lead', t('installBody')), h('button.btn.main', { onclick: () => { localStorage.setItem('hint', '1'); close(); } }, t('gotIt'))]);

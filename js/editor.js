@@ -3,6 +3,7 @@ import { t, num, rtl, lang, when } from './i18n.js';
 import { h, ib, icon, sheet, row, confirmSheet, toast, pick, seg, isDark } from './ui.js';
 import { W, H, LINE, INK, GLOW, WASHI, STICKERS, stickerSize, drawSticker, drawPage, drawItem, loadAssets, loadImage, bounds, tapeAt, objectAt, erase, thumb, itemBox, moveItem, inLoop, neaten, paperColor } from './draw.js';
 import { exportNotebook } from './export.js';
+import { gate, renderPart, renderPdf } from './pdf.js';
 
 export const PAPERS = ['lined', 'grid', 'dots', 'cornell', 'blank'];
 export const PLANS = ['month', 'week', 'todo'];
@@ -12,6 +13,9 @@ export const newBoard = nb => newPage(nb, 'dots', { w: BOARD, h: BOARD, board: t
 const prefs = Object.assign({ custom: [], pen: { c: INK[0], s: 3.5, k: 'ball' }, hl: { c: GLOW[0], s: 26, k: 'solid' }, eraser: { s: 16, part: false }, tape: { c: WASHI[0], s: 40 } }, JSON.parse(localStorage.getItem('tools') || '{}'));
 if (prefs.pen.c === '#16264C') prefs.pen.c = INK[0];
 if (prefs.v !== 2) { prefs.v = 2; prefs.pen.s = 3.5; } // the first sizes were too thick for handwriting
+const savePrefs = () => localStorage.setItem('tools', JSON.stringify(prefs));
+/** True when fingers move the page and only the Pencil writes. Automatic once a Pencil is seen, unless changed in the menu. */
+const penOnly = () => prefs.finger == null ? !!prefs.pencil : !prefs.finger;
 const SIZES = { pen: [2, 3.5, 6], hl: [18, 26, 38], eraser: [9, 16, 30], tape: [30, 40, 60] };
 /** The pens standing in the tray; the tip shows the chosen color. */
 function instrument(k, col) {
@@ -32,7 +36,7 @@ export async function openEditor(root, nbId, go) {
   let pages = nb.pageIds.map(i => byId.get(i)).filter(Boolean);
   if (!pages.length) { const p = newPage(nbId, nb.paper || 'lined'); pages = [p]; await db.put('pages', p); }
   let idx = Math.min(nb.at || 0, pages.length - 1), page = pages[idx], pdf = null;
-  let tool = 'pen', sel = null, group = null, optsOn = true, full = false, hold, rec = null, live = null, act = null, dead = false;
+  let tool = 'pen', sel = null, group = null, optsOn = pages.length === 1, full = false, hold, rec = null, live = null, act = null, dead = false;
   let zoomOn = false, box = { x: 0, y: 0, w: 1, h: 1 }, advance;
   const view = { s: 1, x: 0, y: 0, fit: 1 }; let vw = 0, vh = 0;
   const hist = new Map(); const H_ = () => hist.get(page.id) || hist.set(page.id, { u: [], r: [] }).get(page.id);
@@ -41,7 +45,7 @@ export async function openEditor(root, nbId, go) {
   const cv = h('canvas.stage-cv', { 'aria-label': t('pages') }), top = h('canvas.stage-cv'), stage = h('div.stage', cv, top);
   const dk = () => isDark() && !page.pdf;
   const undoB = ib('undo', t('undo'), () => step('u', 'r')), redoB = ib('redo', t('redo'), () => step('r', 'u'));
-  const pageB = h('button.pill-n', { 'aria-label': t('pages'), onclick: pagesSheet });
+  const pageB = h('button.pill-n', { title: t('pages'), onclick: pagesSheet });
   const prevB = ib('back', t('prev'), () => goPage(idx - 1)), nextB = h('button.ib', { onclick: () => idx === pages.length - 1 ? addPage() : goPage(idx + 1) });
   const pager = h('div.pager', prevB, pageB, nextB), recBar = h('div.rec', { hidden: true });
   const opts = h('div.opts'), tools = h('div.tools', { role: 'toolbar', 'aria-label': t('app') });
@@ -97,7 +101,32 @@ export async function openEditor(root, nbId, go) {
     c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, vw, vh);
     c.setTransform(d * s, 0, 0, d * s, d * x, d * y);
     c.fillStyle = 'rgba(22,38,76,.07)'; for (const e of [5, 2.5, 1]) c.fillRect(-e / s, (1 - e) / s, page.w + 2 * e / s, page.h + 2 * e / s); // soft edge; a real blur is too slow on a tablet
-    drawPage(c, page, pdf, isDark()); overlay();
+    drawPage(c, page, pdf, isDark(), sharp); overlay(); sharpen();
+  }
+  // ---- sharp text when zoomed in: once the view rests, the visible part of a PDF page is drawn again at full detail
+  let sharp = null, zsharp = null; const wait = { a: 0, b: 0 }, turn = { a: 0, b: 0 };
+  gate.busy = () => !!live && !dead;
+  function detail(k, r, px, done) { // r: visible area in page units, px: screen pixels per page unit
+    const n = ++turn[k]; clearTimeout(wait[k]); if (!page.pdf || !pdf || px * page.w < pdf.width * 1.12) return;
+    const x = Math.max(0, r.x), y = Math.max(0, r.y), w = Math.min(page.w, r.x + r.w) - x, hh = Math.min(page.h, r.y + r.h) - y; if (w < 1 || hh < 1) return;
+    const p = page, q = Math.min(px, Math.sqrt(9e6 / (w * hh)));
+    const go = async () => {
+      if (live) { wait[k] = setTimeout(go, 150); return; }
+      const X = Math.floor(x * q), Y = Math.floor(y * q), cw = Math.ceil(w * q), ch = Math.ceil(hh * q);
+      const cv = await renderPart(p.pdf.file, p.pdf.i, p.w * q, X, Y, cw, ch, () => dead || n !== turn[k]).catch(e => { console.error(e); return null; });
+      if (cv && n === turn[k] && !dead) done({ page: p, cv, x: X / q, y: Y / q, w: cw / q, h: ch / q });
+    };
+    wait[k] = setTimeout(go, 160);
+  }
+  let last = '';
+  function sharpen() {
+    const { s, x, y } = view, key = [page.id, s, x, y, vw, vh, pdf?.width].join(); if (key === last) return; last = key;
+    detail('a', { x: -x / s, y: -y / s, w: vw / s, h: vh / s }, s * dpr(), v => { sharp = v; paint(); });
+  }
+  let zlast = '';
+  function sharpenZoom(px) {
+    const key = [page.id, box.x, box.y, px, pdf?.width].join(); if (key === zlast) return; zlast = key;
+    detail('b', box, px, v => { zsharp = v; if (zoomOn) overlay(); });
   }
   function overlay() {
     const d = dpr(), { s, x, y } = view;
@@ -128,10 +157,10 @@ export async function openEditor(root, nbId, go) {
     zc.setTransform(1, 0, 0, 1, 0, 0); zc.fillStyle = isDark() ? '#17181B' : '#EDEEF1'; zc.fillRect(0, 0, zcv.width, zcv.height);
     zc.setTransform(d * k, 0, 0, d * k, -box.x * k * d, -box.y * k * d);
     // While writing, reuse a picture of the page and draw only the new stroke.
-    const key = [page.id, box.x, box.y, zcv.width, zcv.height, isDark()].join(), same = zbase.key === key && zbase.items === page.items && zbase.pdf === pdf;
-    if (!same || !live) drawPage(zc, page, pdf, isDark());
+    const key = [page.id, box.x, box.y, zcv.width, zcv.height, isDark()].join(), same = zbase.key === key && zbase.items === page.items && zbase.pdf === pdf && zbase.zsharp === zsharp; sharpenZoom(k * d);
+    if (!same || !live) drawPage(zc, page, pdf, isDark(), zsharp);
     if (live) {
-      if (!same) { zbase.cv.width = zcv.width; zbase.cv.height = zcv.height; zbase.cv.getContext('2d').drawImage(zcv, 0, 0); Object.assign(zbase, { key, items: page.items, pdf }); }
+      if (!same) { zbase.cv.width = zcv.width; zbase.cv.height = zcv.height; zbase.cv.getContext('2d').drawImage(zcv, 0, 0); Object.assign(zbase, { key, items: page.items, pdf, zsharp }); }
       else { zc.save(); zc.setTransform(1, 0, 0, 1, 0, 0); zc.drawImage(zbase.cv, 0, 0); zc.restore(); }
       drawItem(zc, live, dk());
     }
@@ -157,17 +186,17 @@ export async function openEditor(root, nbId, go) {
     const w = stage.clientWidth, hh = stage.clientHeight, d = dpr(); if (!w || !hh) return;
     const refit = w !== vw; vw = w; vh = hh;
     for (const k of [cv, top]) { k.width = w * d; k.height = hh * d; }
-    if (refit) fit(); else clamp();
+    if (refit) { fit(); if (page.pdf) assets(); show(); } else clamp();
     if (zoomOn) sizeZoom();
     draw();
   });
   ro.observe(stage);
 
   // ---- pointers
-  const ptr = new Map(); let pinch = null, sawPen = false, penDown = false, penAt = -1e9;
+  const ptr = new Map(); let pinch = null, penDown = false, penAt = -1e9, glide = 0;
   // A hand resting on the screen must never write, move the page or stop the Pencil.
-  const palm = e => e.pointerType === 'touch' && sawPen && (e.timeStamp - penAt < (penDown ? 1500 : 350) || Math.max(e.width || 0, e.height || 0) > 70);
-  const penSeen = e => { if (e.pointerType === 'pen') { sawPen = true; penAt = e.timeStamp; } };
+  const palm = e => e.pointerType === 'touch' && prefs.pencil && (e.timeStamp - penAt < (penDown ? 1500 : 350) || Math.max(e.width || 0, e.height || 0) > 70);
+  const penSeen = e => { if (e.pointerType === 'pen') { penAt = e.timeStamp; if (!prefs.pencil) { prefs.pencil = true; savePrefs(); if (penOnly()) toast(t('pencilSeen'), 5000); } } };
   // iPad handwriting-to-text (Scribble) swallows quick strokes unless the page claims the touch itself.
   for (const el of [stage, zcv]) for (const k of ['touchstart', 'touchmove']) el.addEventListener(k, e => { if (e.cancelable && !e.target.closest('.head,.foot')) e.preventDefault(); }, { passive: false });
   const pos = (e, el, r = el.getBoundingClientRect()) => { return [e.clientX - r.left, e.clientY - r.top]; };
@@ -177,15 +206,15 @@ export async function openEditor(root, nbId, go) {
 
   stage.addEventListener('pointerdown', e => {
     if (e.target.closest('.head,.foot') || e.button > 0) return;
-    e.preventDefault(); if (palm(e)) return;
+    e.preventDefault(); if (palm(e)) return; cancelAnimationFrame(glide);
     stage.setPointerCapture(e.pointerId); const [x, y] = pos(e, stage);
     if (e.pointerType === 'pen') {
-      if (ptr.size) { if (act?.k === 'pan') { view.x = act.vx; view.y = act.vy; } ptr.clear(); pinch = null; cancel(); }
+      if (ptr.size) { if (act?.k === 'pan') { view.x = act.vx; view.y = act.vy; slide(0, 0); } else if (act?.k === 'pinch') Object.assign(view, { s: pinch.s, x: pinch.x, y: pinch.y }); ptr.clear(); pinch = null; cancel(); }
       penSeen(e); penDown = true;
     }
     ptr.set(e.pointerId, { x, y });
     if (ptr.size === 2) {
-      cancel(); const [a, b] = [...ptr.values()];
+      cancel(); slide(0, 0); const [a, b] = [...ptr.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, s: view.s, x: view.x, y: view.y, at: e.timeStamp, moved: 0 };
       act = { k: 'pinch' }; return;
     }
@@ -193,12 +222,12 @@ export async function openEditor(root, nbId, go) {
     const [px, py] = toPage(x, y);
     if (zoomOn) { act = { k: 'box' }; box.x = px - box.w / 2; box.y = py - box.h / 2; clampBox(); overlay(); return; }
     // Once an Apple Pencil is used, fingers move the page instead of writing.
-    const mode = sawPen && e.pointerType === 'touch' && tool !== 'lasso' ? 'pan' : tool;
+    const mode = penOnly() && e.pointerType === 'touch' && tool !== 'lasso' ? 'pan' : tool;
     if (optsOn && mode !== 'pan' && !sel && !group) { optsOn = full = false; options(); }
     if (mode === 'pen' || mode === 'hl') { act = { k: 'ink', hx: x, hy: y }; live = { ...inkFor(e), pts: [point(px, py, e)] }; overlay(); }
     else if (mode === 'eraser') { act = { k: 'erase', prev: page.items, lx: px, ly: py, sx: x, sy: y }; rub(px, py); overlay(); }
     else if (mode === 'tape') act = { k: 'tape', x: px, y: py, sx: x, sy: y };
-    else if (mode === 'pan') act = { k: 'pan', x, y, vx: view.x, vy: view.y, moved: 0 };
+    else if (mode === 'pan') act = { k: 'pan', x, y, vx: view.x, vy: view.y, moved: 0, ox: 0, oy: 0, tr: [[e.timeStamp, x, y]] };
     else {
       const gb = group && groupBox();
       if (gb && px > gb.x - 12 && py > gb.y - 12 && px < gb.x + gb.w + 12 && py < gb.y + gb.h + 12) { act = { k: 'gdrag', prev: page.items, x: px, y: py }; return; }
@@ -252,7 +281,8 @@ export async function openEditor(root, nbId, go) {
     } else if (act.k === 'box') { box.x = px - box.w / 2; box.y = py - box.h / 2; clampBox(); overlay(); }
     else if (act.k === 'lasso') { act.pts.push([px, py]); act.moved = Math.max(act.moved, Math.hypot(x - act.x, y - act.y)); overlay(); }
     else if (act.k === 'gdrag') { const ids = group, dx = r1(px - act.x), dy = r1(py - act.y); page.items = act.prev.map(i => ids.includes(i.id) ? moveItem(i, dx, dy) : i); paint(); }
-    else if (act.k === 'pan') { act.moved = Math.max(act.moved, Math.hypot(x - act.x, y - act.y)); if (act.moved > (sawPen ? 14 : 6)) { view.x = act.vx + x - act.x; view.y = act.vy + y - act.y; clamp(); paint(); } }
+    else if (act.k === 'pan') { act.moved = Math.max(act.moved, Math.hypot(x - act.x, y - act.y)); act.tr.push([e.timeStamp, x, y]); if (act.tr.length > 6) act.tr.shift();
+      if (act.moved > (prefs.pencil ? 14 : 6)) { const wx = act.vx + x - act.x, wy = act.vy + y - act.y; view.x = wx; view.y = wy; clamp(); act.ox = wx - view.x; act.oy = wy - view.y; slide(act.ox * 0.4, act.oy * 0.4); paint(); } }
     else if (act.k === 'drag') {
       const b = bounds(act.it), lim = (v, size, max) => Math.max(30 - size, Math.min(max - 30, v));
       swap(act.id, { x: r1(lim(act.it.x + px - act.x, b.w, page.w)), y: r1(lim(act.it.y + py - act.y, b.h, page.h)) }); paint();
@@ -266,20 +296,36 @@ export async function openEditor(root, nbId, go) {
     if (!ptr.delete(e.pointerId)) return;
     const a = act;
     if (a?.k === 'pinch') {
-      if (!ptr.size) { if (e.type === 'pointerup' && pinch.moved < 8 && e.timeStamp - pinch.at < 300) step('u', 'r'); act = null; }
+      if (!ptr.size) { if (e.type === 'pointerup' && pinch.moved < 8 && e.timeStamp - pinch.at < 300 && e.timeStamp - penAt > 1500) step('u', 'r'); act = null; }
       return;
     }
     act = null;
     if (e.type === 'pointercancel' && !(a?.k === 'ink' && e.pointerType === 'pen' && live?.pts.length > 2)) { // the iPad may cut a Pencil stroke short: keep what was written
-      clearTimeout(hold); if (a?.prev) commit(a.prev); live = null; overlay(); return; }
+      clearTimeout(hold); if (a?.prev) commit(a.prev); live = null; slide(0, 0, true); overlay(); return; }
     if (a?.k === 'ink') finishInk();
     else if (a?.k === 'erase' || a?.k === 'drag' || a?.k === 'size' || a?.k === 'gdrag') { commit(a.prev); overlay(); }
+    else if (a?.k === 'pan') endPan(a, e);
     else if (a?.k === 'tape') { if (live) { const l = live; live = null; addItem(l); } else peek(a.x, a.y); }
     else if (a?.k === 'lasso') {
       if (a.moved <= 6) { const [px, py] = toPage(a.x, a.y); if (!peek(px, py)) sel = objectAt(page.items, px, py)?.id || null; }
       else { const ids = inLoop(page.items, a.pts), one = ids.length === 1 && page.items.find(i => i.id === ids[0]); if (one && !one.pts && one.t !== 'tape') sel = one.id; else group = ids.length ? ids : null; }
       options(); overlay();
     }
+  }
+  /** Shows a pull past the edge of the page without redrawing it. */
+  function slide(x, y, smooth) { for (const k of [cv, top]) { k.style.transition = smooth ? 'transform .2s ease-out' : ''; k.style.transform = x || y ? `translate(${x}px,${y}px)` : ''; } }
+  /** Lifting the finger turns the page (sideways swipe, or a pull past the top or bottom), peeks under tape, or lets the page glide. */
+  function endPan(a, e) {
+    if (a.moved <= 6) { slide(0, 0); peek(...toPage(a.x, a.y)); return; }
+    const side = Math.abs(a.ox) > Math.abs(a.oy), far = side ? a.ox : a.oy, lim = side ? 70 : 90;
+    const d = Math.abs(far) < lim ? 0 : (far < 0 ? 1 : -1) * (side && rtl() ? -1 : 1);
+    if (d && !page.board && pages[idx + d]) { slide(0, 0); goPage(idx + d, !side && d < 0); return; }
+    slide(0, 0, true);
+    const [t0, x0, y0] = a.tr[0], [t1, x1, y1] = a.tr.at(-1), dt = Math.max(1, t1 - t0); if (e.timeStamp - t1 > 60) return;
+    let vx = (x1 - x0) / dt, vy = (y1 - y0) / dt, was = performance.now();
+    const go = now => { const f = Math.min(40, now - was); was = now; const { x, y } = view; view.x += vx * f; view.y += vy * f; clamp(); vx *= 0.996 ** f; vy *= 0.996 ** f; draw();
+      if (!dead && Math.hypot(vx, vy) > 0.03 && (Math.abs(view.x - x) > 0.05 || Math.abs(view.y - y) > 0.05)) glide = requestAnimationFrame(go); };
+    if (Math.hypot(vx, vy) > 0.15) glide = requestAnimationFrame(go);
   }
   stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
   function cancel() { clearTimeout(hold); if (act?.prev) page.items = act.prev; live = null; act = null; paint(); }
@@ -348,7 +394,6 @@ export async function openEditor(root, nbId, go) {
   zcv.addEventListener('pointerup', zup); zcv.addEventListener('pointercancel', zup);
 
   // ---- tools
-  function savePrefs() { localStorage.setItem('tools', JSON.stringify(prefs)); }
   function toolbar() {
     const b = (k, ic, on, fn) => h('button.tool', { 'aria-label': t(k), title: t(k), 'aria-pressed': on == null ? null : String(on), onclick: fn }, icon(ic));
     const p = k => h('button.inst', { 'aria-label': t(k), title: t(k), 'aria-pressed': String(tool === k), onclick: () => setTool(k) }, instrument(k, prefs[k].c));
@@ -359,7 +404,7 @@ export async function openEditor(root, nbId, go) {
     tool = k; sel = group = null; toolbar(); options(); overlay(); }
   function options() {
     const it = selected(), open = !!(it || group || optsOn);
-    opts.hidden = !open; pager.hidden = open && !zoomOn; if (zoomOn) pager.hidden = true;
+    opts.hidden = !open; pager.hidden = zoomOn || open && vw < 700; // tablets have room for both
     if (!open) return;
     const kill = ids => { const prev = page.items; page.items = prev.filter(i => !ids.includes(i.id)); sel = group = null; commit(prev); options(); };
     const twin = ids => { const prev = page.items, add = prev.filter(i => ids.includes(i.id)).map(i => ({ ...moveItem(i, 24, 24), id: db.uid() })); page.items = [...prev, ...add]; if (group) group = add.map(i => i.id); else sel = add[0].id; commit(prev); options(); };
@@ -396,7 +441,10 @@ export async function openEditor(root, nbId, go) {
   }
 
   // ---- inserting
-  const centre = (w, hh) => { const [x, y] = toPage(vw / 2, vh / 2); return { x: r1(Math.max(10, Math.min(page.w - w - 10, x - w / 2))), y: r1(Math.max(10, Math.min(page.h - hh - 10, y - hh / 2))) }; };
+  const centre = (w, hh) => {
+    const [x, y0] = toPage(vw / 2, vh / 2), busy = page.items.filter(i => ['text', 'stk', 'img'].includes(i.t)).map(bounds), hit = y => busy.some(b => b.x < x + w / 2 && b.x + b.w > x - w / 2 && b.y < y + hh / 2 + 6 && b.y + b.h > y - hh / 2 - 6);
+    let y = y0; while (hit(y) && y + hh / 2 < page.h - 40) y += 20; if (hit(y)) y = y0; // below what is already there
+    return { x: r1(Math.max(10, Math.min(page.w - w - 10, x - w / 2))), y: r1(Math.max(10, Math.min(page.h - hh - 10, y - hh / 2))) }; };
   const placed = it => { if (zoomOn) setZoom(false); setTool('lasso'); sel = it.id; options(); paint(); };
   function stickerSheet() {
     sheet(t('sticker'), close => [
@@ -433,17 +481,22 @@ export async function openEditor(root, nbId, go) {
 
   // ---- pages
   async function assets() {
-    const p = page, r = await loadAssets(p, 1588).catch(e => { console.error(e); if (!dead) toast(t('badPdf')); return null; });
-    if (p === page && !dead) { pdf = r; paint(); }
+    const p = page, px = Math.round(Math.max(900, Math.min(2200, (vw || innerWidth) * dpr()))), r = await loadAssets(p, px).catch(e => { console.error(e); if (!dead) toast(t('badPdf')); return null; });
+    if (p !== page || dead) return;
+    pdf = r; paint();
+    // Get the next and previous pages ready, so turning is instant.
+    for (const q of [pages[idx + 1], pages[idx - 1]]) { await new Promise(f => setTimeout(f, 250)); if (p !== page || dead) return; if (q?.pdf) await renderPdf(q.pdf.file, q.pdf.i, px).catch(() => {}); }
   }
   function show() {
     pageB.textContent = `${num(idx + 1)} / ${num(pages.length)}`; prevB.disabled = idx === 0;
     const last = idx === pages.length - 1, l = t(last ? 'addPage' : 'next'); nextB.replaceChildren(icon(last ? 'plus' : 'next', !last)); nextB.setAttribute('aria-label', l); nextB.title = l;
     sync(); options();
   }
-  function goPage(i) {
+  function goPage(i, end) {
     if (i < 0 || i >= pages.length) return;
+    const from = page, keep = { ...view }; cancelAnimationFrame(glide);
     flush(); clearTimeout(advance); idx = i; page = pages[i]; pdf = null; sel = group = null; live = null; fit();
+    if (from !== page && from.w === page.w && !page.board) { view.s = keep.s; view.x = keep.x; view.y = end ? -1e6 : insT(); clamp(); } // keep the zoom from page to page
     if (zoomOn) { box.x = startX(); box.y = 70; clampBox(); }
     show(); paint(); assets(); saveNb();
   }
@@ -466,8 +519,10 @@ export async function openEditor(root, nbId, go) {
         io.observe(b); return b;
       }));
       const move = d => { const j = idx + d; if (j < 0 || j >= pages.length) return; [pages[idx], pages[j]] = [pages[j], pages[idx]]; idx = j; saveNb(); show(); close(); pagesSheet(); };
+      const jump = h('input', { type: 'text', inputmode: 'numeric', enterkeyhint: 'go', autocomplete: 'off', maxlength: 5, 'aria-label': t('goTo'), placeholder: `${num(1)} – ${num(pages.length)}` });
+      const leap = e => { e.preventDefault(); const n = parseInt(jump.value.replace(/[٠-٩]/g, d => d.charCodeAt(0) - 1632).replace(/[۰-۹]/g, d => d.charCodeAt(0) - 1776), 10); if (!(n >= 1 && n <= pages.length)) { jump.value = ''; return jump.focus(); } close(); goPage(n - 1); };
       setTimeout(() => grid.querySelector('[aria-current]')?.scrollIntoView({ block: 'center' }), 60);
-      return [grid, h('h3', t('thisPage', { x: idx + 1 })),
+      return [pages.length > 8 && h('form.jump', { onsubmit: leap }, h('span', t('goTo')), jump, h('button.btn', { type: 'submit' }, t('go'))), grid, h('h3', t('thisPage', { x: idx + 1 })),
         !page.pdf && !page.board && !PLANS.includes(page.paper) && seg(PAPERS.map(p => [p, t(p)]), page.paper, v => { page.paper = v; touch(); paint(); }, t('paper')),
         h('div.pair', h('button.btn', { disabled: idx === 0, onclick: () => move(-1) }, t('movePageEarlier')), h('button.btn', { disabled: idx === pages.length - 1, onclick: () => move(1) }, t('movePageLater'))),
         h('div.pair', h('button.btn', { onclick: () => { close(); addPage(); } }, t('addPage')),
@@ -481,6 +536,7 @@ export async function openEditor(root, nbId, go) {
       row('mic', t('recordings'), () => { close(); recsSheet(); }),
       row('cards', t('cards'), () => { close(); go('cards/' + nbId); }),
       row('pdf', t('exportPdf'), async () => { close(); await flush(); exportNotebook(nb, pages); }),
+      h('h3', t('touchTitle')), seg([[false, t('touchMove')], [true, t('touchWrite')]], !penOnly(), v => { prefs.finger = v; savePrefs(); }, t('touchTitle')), h('p.fine', t('touchBody')),
     ]);
   }
 
@@ -518,7 +574,7 @@ export async function openEditor(root, nbId, go) {
   const onTheme = () => { options(); toolbar(); paint(); }; addEventListener('themechange', onTheme);
 
   toolbar(); show(); assets(); nb.at = idx;
-  return async () => { dead = true; removeEventListener('themechange', onTheme); clearTimeout(hold); if (rec) await stopRec();
+  return async () => { dead = true; cancelAnimationFrame(glide); clearTimeout(wait.a); clearTimeout(wait.b); removeEventListener('themechange', onTheme); clearTimeout(hold); if (rec) await stopRec();
     if (nb.pdf || nb.kind) nb.thumb = await thumb(pages[0], 90).then(k => k.toDataURL('image/jpeg', 0.75)).catch(() => nb.thumb);
     clearTimeout(advance); ro.disconnect(); document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', flush); dirty.add(page); await flush(); };
 }
