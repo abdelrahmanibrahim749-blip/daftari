@@ -9,9 +9,10 @@ export const PLANS = ['month', 'week', 'todo'];
 const BOARD = 2400;
 export const newPage = (nb, paper, extra) => ({ id: db.uid(), nb, paper, rtl: rtl(), lang, w: W, h: H, items: [], pdf: null, ...(paper === 'month' && { y: new Date().getFullYear(), m: new Date().getMonth() }), ...extra });
 export const newBoard = nb => newPage(nb, 'dots', { w: BOARD, h: BOARD, board: true });
-const prefs = Object.assign({ custom: [], pen: { c: INK[0], s: 6, k: 'ball' }, hl: { c: GLOW[0], s: 26, k: 'solid' }, eraser: { s: 16, part: false }, tape: { c: WASHI[0], s: 40 } }, JSON.parse(localStorage.getItem('tools') || '{}'));
+const prefs = Object.assign({ custom: [], pen: { c: INK[0], s: 3.5, k: 'ball' }, hl: { c: GLOW[0], s: 26, k: 'solid' }, eraser: { s: 16, part: false }, tape: { c: WASHI[0], s: 40 } }, JSON.parse(localStorage.getItem('tools') || '{}'));
 if (prefs.pen.c === '#16264C') prefs.pen.c = INK[0];
-const SIZES = { pen: [4, 6, 10], hl: [18, 26, 38], eraser: [9, 16, 30], tape: [30, 40, 60] };
+if (prefs.v !== 2) { prefs.v = 2; prefs.pen.s = 3.5; } // the first sizes were too thick for handwriting
+const SIZES = { pen: [2, 3.5, 6], hl: [18, 26, 38], eraser: [9, 16, 30], tape: [30, 40, 60] };
 /** The pens standing in the tray; the tip shows the chosen color. */
 function instrument(k, col) {
   const S = 'http://www.w3.org/2000/svg', e = document.createElementNS(S, 'svg'); e.setAttribute('viewBox', '0 0 30 64'); e.setAttribute('aria-hidden', 'true');
@@ -22,7 +23,7 @@ function instrument(k, col) {
   if (k === 'eraser') { add('M4 64V26h22v38z', 'var(--barrel)', 1); add('M4 27V12a5 5 0 0 1 5-5h12a5 5 0 0 1 5 5v15z', '#F4A3AC'); }
   return e;
 }
-const r1 = n => Math.round(n * 10) / 10;
+const r1 = n => Math.round(n * 10) / 10, r2 = n => Math.round(n * 100) / 100;
 
 export async function openEditor(root, nbId, go) {
   const nb = await db.get('notebooks', nbId);
@@ -53,7 +54,7 @@ export async function openEditor(root, nbId, go) {
 
   // ---- saving
   let timer; const dirty = new Set();
-  const touch = (p = page) => { dirty.add(p); clearTimeout(timer); timer = setTimeout(flush, 350); };
+  const touch = (p = page) => { dirty.add(p); clearTimeout(timer); timer = setTimeout(function later() { if (live) timer = setTimeout(later, 400); else flush(); }, 600); }; // never save in the middle of a stroke
   async function flush() {
     clearTimeout(timer);
     if (!dirty.size) return;
@@ -68,12 +69,18 @@ export async function openEditor(root, nbId, go) {
   const onHide = () => { if (document.visibilityState === 'hidden') { flush(); if (rec) saveRec(rec); } };
   document.addEventListener('visibilitychange', onHide); window.addEventListener('pagehide', flush);
 
-  function commit(prev) {
+  function commit(prev, added) {
     if (prev === page.items) return;
     const s = H_(); s.u.push(prev); if (s.u.length > 80) s.u.shift(); s.r = [];
-    touch(); sync(); paint(); if (tool === 'tape') options();
+    touch(); sync(); if (!(added && stamp(added))) paint(); if (tool === 'tape') options();
   }
-  const addItem = it => { const prev = page.items; page.items = [...prev, { id: db.uid(), ...it }]; commit(prev); return page.items.at(-1); };
+  /** Puts one new stroke on the page without redrawing everything. Only when nothing on the page has to stay above it. */
+  function stamp(it) {
+    const above = it.t === 'hl' ? ['pen', 'stk', 'text', 'tape'] : ['stk', 'text', 'tape'];
+    if (raf || page.items.some(i => above.includes(i.t))) return false;
+    const d = dpr(), { s, x, y } = view; c.save(); c.setTransform(d * s, 0, 0, d * s, d * x, d * y); c.beginPath(); c.rect(0, 0, page.w, page.h); c.clip(); drawItem(c, it, dk()); c.restore(); overlay(); return true;
+  }
+  const addItem = it => { const prev = page.items, add = { id: db.uid(), ...it }; page.items = [...prev, add]; commit(prev, add.pts && add); return add; };
   const swap = (id, patch) => { page.items = page.items.map(i => i.id === id ? { ...i, ...patch } : i); };
   function step(from, to) {
     const s = H_(); if (!s[from].length) return;
@@ -82,15 +89,14 @@ export async function openEditor(root, nbId, go) {
   function sync() { const s = H_(); undoB.disabled = !s.u.length; redoB.disabled = !s.r.length; }
 
   // ---- painting
-  let raf = 0; const paint = () => { raf ||= requestAnimationFrame(draw); };
+  let raf = 0, oraf = 0; const soon = () => { oraf ||= requestAnimationFrame(() => { oraf = 0; if (!dead) overlay(); }); }, paint = () => { raf ||= requestAnimationFrame(draw); };
   const dpr = () => Math.min(window.devicePixelRatio || 1, 3);
   function draw() {
     raf = 0; if (dead || !vw) return;
     const d = dpr(), { s, x, y } = view;
     c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, vw, vh);
     c.setTransform(d * s, 0, 0, d * s, d * x, d * y);
-    c.shadowColor = 'rgba(22,38,76,.22)'; c.shadowBlur = 14 * d; c.shadowOffsetY = 3 * d; c.fillStyle = paperColor(dk()); c.fillRect(0, 0, page.w, page.h);
-    c.shadowColor = 'transparent';
+    c.fillStyle = 'rgba(22,38,76,.07)'; for (const e of [5, 2.5, 1]) c.fillRect(-e / s, (1 - e) / s, page.w + 2 * e / s, page.h + 2 * e / s); // soft edge; a real blur is too slow on a tablet
     drawPage(c, page, pdf, isDark()); overlay();
   }
   function overlay() {
@@ -116,11 +122,19 @@ export async function openEditor(root, nbId, go) {
       const a = [box.x * s + x, box.y * s + y, box.w * s, box.h * s]; tc.fillRect(...a); tc.strokeRect(...a); drawZoom();
     }
   }
+  const zbase = { cv: document.createElement('canvas') };
   function drawZoom() {
     const d = dpr(), k = zcv.clientWidth / box.w;
     zc.setTransform(1, 0, 0, 1, 0, 0); zc.fillStyle = isDark() ? '#17181B' : '#EDEEF1'; zc.fillRect(0, 0, zcv.width, zcv.height);
     zc.setTransform(d * k, 0, 0, d * k, -box.x * k * d, -box.y * k * d);
-    drawPage(zc, page, pdf, isDark()); if (live) drawItem(zc, live, dk());
+    // While writing, reuse a picture of the page and draw only the new stroke.
+    const key = [page.id, box.x, box.y, zcv.width, zcv.height, isDark()].join(), same = zbase.key === key && zbase.items === page.items && zbase.pdf === pdf;
+    if (!same || !live) drawPage(zc, page, pdf, isDark());
+    if (live) {
+      if (!same) { zbase.cv.width = zcv.width; zbase.cv.height = zcv.height; zbase.cv.getContext('2d').drawImage(zcv, 0, 0); Object.assign(zbase, { key, items: page.items, pdf }); }
+      else { zc.save(); zc.setTransform(1, 0, 0, 1, 0, 0); zc.drawImage(zbase.cv, 0, 0); zc.restore(); }
+      drawItem(zc, live, dk());
+    }
   }
   const groupBox = () => { const bs = page.items.filter(i => group.includes(i.id)).map(itemBox), x = Math.min(...bs.map(b => b.x)), y = Math.min(...bs.map(b => b.y)); return { x, y, w: Math.max(...bs.map(b => b.x + b.w)) - x, h: Math.max(...bs.map(b => b.y + b.h)) - y }; };
   const selected = () => sel && page.items.find(i => i.id === sel);
@@ -150,17 +164,26 @@ export async function openEditor(root, nbId, go) {
   ro.observe(stage);
 
   // ---- pointers
-  const ptr = new Map(); let pinch = null, sawPen = false;
-  const pos = (e, el) => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const ptr = new Map(); let pinch = null, sawPen = false, penDown = false, penAt = -1e9;
+  // A hand resting on the screen must never write, move the page or stop the Pencil.
+  const palm = e => e.pointerType === 'touch' && sawPen && (e.timeStamp - penAt < (penDown ? 1500 : 350) || Math.max(e.width || 0, e.height || 0) > 70);
+  const penSeen = e => { if (e.pointerType === 'pen') { sawPen = true; penAt = e.timeStamp; } };
+  // iPad handwriting-to-text (Scribble) swallows quick strokes unless the page claims the touch itself.
+  for (const el of [stage, zcv]) for (const k of ['touchstart', 'touchmove']) el.addEventListener(k, e => { if (e.cancelable && !e.target.closest('.head,.foot')) e.preventDefault(); }, { passive: false });
+  const pos = (e, el, r = el.getBoundingClientRect()) => { return [e.clientX - r.left, e.clientY - r.top]; };
   const toPage = (x, y) => [(x - view.x) / view.s, (y - view.y) / view.s];
-  const point = (x, y, e) => [r1(x), r1(y), e.pointerType === 'pen' ? Math.round(e.pressure * 100) / 100 : 0.5];
+  const point = (x, y, e) => [r2(x), r2(y), e.pointerType === 'pen' ? Math.round(e.pressure * 100) / 100 : 0.5];
   const inkFor = e => ({ t: tool, k: prefs[tool].k, c: prefs[tool].c, s: prefs[tool].s, pen: e.pointerType === 'pen', live: true });
 
   stage.addEventListener('pointerdown', e => {
     if (e.target.closest('.head,.foot') || e.button > 0) return;
-    e.preventDefault(); stage.setPointerCapture(e.pointerId);
-    const [x, y] = pos(e, stage); ptr.set(e.pointerId, { x, y });
-    if (e.pointerType === 'pen') sawPen = true;
+    e.preventDefault(); if (palm(e)) return;
+    stage.setPointerCapture(e.pointerId); const [x, y] = pos(e, stage);
+    if (e.pointerType === 'pen') {
+      if (ptr.size) { if (act?.k === 'pan') { view.x = act.vx; view.y = act.vy; } ptr.clear(); pinch = null; cancel(); }
+      penSeen(e); penDown = true;
+    }
+    ptr.set(e.pointerId, { x, y });
     if (ptr.size === 2) {
       cancel(); const [a, b] = [...ptr.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, s: view.s, x: view.x, y: view.y, at: e.timeStamp, moved: 0 };
@@ -195,7 +218,10 @@ export async function openEditor(root, nbId, go) {
   function watchHold(e) {
     if (Math.hypot(e.clientX - (act.cx ?? -99), e.clientY - (act.cy ?? -99)) < 5) return;
     act.cx = e.clientX; act.cy = e.clientY; clearTimeout(hold); const a = act;
-    hold = setTimeout(() => { if (act !== a || !live) return; const p = neaten(live.pts); if (p) { live = { ...live, pts: p, shape: true }; act.done = true; overlay(); } }, 550);
+    if (act.k !== 'ink') return; // no shapes in the zoom box: that is for writing
+    hold = setTimeout(() => {
+      if (act !== a || !live) return; const b = itemBox(live); if (Math.hypot(b.w, b.h) * view.s < 110) return; // a slow letter is not a shape
+      const p = neaten(live.pts); if (p) { live = { ...live, pts: p, shape: true }; act.done = true; overlay(); } }, 750);
   }
   function extend(e, map) {
     if (act.done) return;
@@ -203,12 +229,13 @@ export async function openEditor(root, nbId, go) {
     const ev = e.getCoalescedEvents?.() || []; const l = live.pts;
     for (const q of ev.length ? ev : [e]) {
       const p = point(...map(q), q), z = l.at(-1);
-      if (Math.hypot(p[0] - z[0], p[1] - z[1]) > 0.8) l.push(p);
+      if (Math.hypot(p[0] - z[0], p[1] - z[1]) > 0.4) { p[2] = r2(z[2] * 0.7 + p[2] * 0.3); l.push(p); }
     }
     live = { ...live }; // new object, so its cached outline is rebuilt
   }
   stage.addEventListener('pointermove', e => {
     if (!ptr.has(e.pointerId) || !act) return;
+    penSeen(e);
     const [x, y] = pos(e, stage), [px, py] = toPage(x, y); ptr.set(e.pointerId, { x, y });
     if (act.k === 'pinch' && ptr.size === 2) {
       const [a, b] = [...ptr.values()], d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
@@ -216,7 +243,7 @@ export async function openEditor(root, nbId, go) {
       if (pinch.moved < 8) return;
       const s = limS(pinch.s * d / pinch.d);
       view.s = s; view.x = cx - (pinch.cx - pinch.x) * s / pinch.s; view.y = cy - (pinch.cy - pinch.y) * s / pinch.s; clamp(); paint();
-    } else if (act.k === 'ink') { extend(e, q => toPage(...pos(q, stage))); overlay(); }
+    } else if (act.k === 'ink') { const r = stage.getBoundingClientRect(); extend(e, q => toPage(...pos(q, stage, r))); soon(); }
     else if (act.k === 'erase') { act.sx = x; act.sy = y; rub(px, py); overlay(); }
     else if (act.k === 'tape') {
       if (Math.hypot(x - act.sx, y - act.sy) < 10) return;
@@ -225,7 +252,7 @@ export async function openEditor(root, nbId, go) {
     } else if (act.k === 'box') { box.x = px - box.w / 2; box.y = py - box.h / 2; clampBox(); overlay(); }
     else if (act.k === 'lasso') { act.pts.push([px, py]); act.moved = Math.max(act.moved, Math.hypot(x - act.x, y - act.y)); overlay(); }
     else if (act.k === 'gdrag') { const ids = group, dx = r1(px - act.x), dy = r1(py - act.y); page.items = act.prev.map(i => ids.includes(i.id) ? moveItem(i, dx, dy) : i); paint(); }
-    else if (act.k === 'pan') { act.moved = Math.max(act.moved, Math.hypot(x - act.x, y - act.y)); if (act.moved > 6) { view.x = act.vx + x - act.x; view.y = act.vy + y - act.y; clamp(); paint(); } }
+    else if (act.k === 'pan') { act.moved = Math.max(act.moved, Math.hypot(x - act.x, y - act.y)); if (act.moved > (sawPen ? 14 : 6)) { view.x = act.vx + x - act.x; view.y = act.vy + y - act.y; clamp(); paint(); } }
     else if (act.k === 'drag') {
       const b = bounds(act.it), lim = (v, size, max) => Math.max(30 - size, Math.min(max - 30, v));
       swap(act.id, { x: r1(lim(act.it.x + px - act.x, b.w, page.w)), y: r1(lim(act.it.y + py - act.y, b.h, page.h)) }); paint();
@@ -235,6 +262,7 @@ export async function openEditor(root, nbId, go) {
     }
   });
   function up(e) {
+    if (e.pointerType === 'pen') { penSeen(e); penDown = false; }
     if (!ptr.delete(e.pointerId)) return;
     const a = act;
     if (a?.k === 'pinch') {
@@ -242,7 +270,8 @@ export async function openEditor(root, nbId, go) {
       return;
     }
     act = null;
-    if (e.type === 'pointercancel') { if (a?.prev) commit(a.prev); live = null; overlay(); return; }
+    if (e.type === 'pointercancel' && !(a?.k === 'ink' && e.pointerType === 'pen' && live?.pts.length > 2)) { // the iPad may cut a Pencil stroke short: keep what was written
+      clearTimeout(hold); if (a?.prev) commit(a.prev); live = null; overlay(); return; }
     if (a?.k === 'ink') finishInk();
     else if (a?.k === 'erase' || a?.k === 'drag' || a?.k === 'size' || a?.k === 'gdrag') { commit(a.prev); overlay(); }
     else if (a?.k === 'tape') { if (live) { const l = live; live = null; addItem(l); } else peek(a.x, a.y); }
@@ -296,18 +325,21 @@ export async function openEditor(root, nbId, go) {
   let zp = null;
   const zPage = e => { const [x, y] = pos(e, zcv), k = zcv.clientWidth / box.w; return [box.x + x / k, box.y + y / k]; };
   zcv.addEventListener('pointerdown', e => {
-    if (zp !== null || e.button > 0) return;
-    e.preventDefault(); clearTimeout(advance); zp = e.pointerId; zcv.setPointerCapture(zp); const [x, y] = zPage(e);
+    if (e.button > 0) return; e.preventDefault(); if (palm(e)) return;
+    if (zp !== null) { if (e.pointerType !== 'pen') return; if (act?.prev) page.items = act.prev; live = act = null; }
+    penSeen(e); if (e.pointerType === 'pen') penDown = true;
+    clearTimeout(advance); zp = e.pointerId; zcv.setPointerCapture(zp); const [x, y] = zPage(e);
     if (tool === 'eraser') { act = { k: 'zerase', prev: page.items, lx: x, ly: y }; rub(x, y); }
     else { act = { k: 'zink' }; live = { ...inkFor(e), pts: [point(x, y, e)] }; }
     overlay();
   });
   zcv.addEventListener('pointermove', e => {
     if (e.pointerId !== zp || !act) return;
-    if (act.k === 'zerase') rub(...zPage(e)); else if (live) { extend(e, zPage); overlay(); }
+    penSeen(e);
+    if (act.k === 'zerase') rub(...zPage(e)); else if (live) { extend(e, zPage); soon(); }
   });
   const zup = e => {
-    if (e.pointerId !== zp) return; zp = null; const a = act; act = null;
+    if (e.pointerId !== zp) return; if (e.pointerType === 'pen') { penSeen(e); penDown = false; } zp = null; const a = act; act = null;
     if (a?.k === 'zerase') return commit(a.prev);
     if (!live) return;
     const xs = live.pts.map(p => (p[0] - box.x) / box.w), edge = page.rtl ? Math.min(...xs) < 0.2 : Math.max(...xs) > 0.8;
@@ -346,11 +378,11 @@ export async function openEditor(root, nbId, go) {
     const covered = page.items.some(i => i.t === 'tape' && !i.open), anyTape = page.items.some(i => i.t === 'tape');
     const styles = { pen: ['ball', 'fountain', 'pencil'], hl: ['solid', 'dash', 'wave', 'zigzag', 'double'] }[tool];
     if (full) {
-      const [lo, hi] = { pen: [2, 24], hl: [10, 60], eraser: [5, 60], tape: [20, 110] }[tool], out = h('output', num(p.s));
+      const [lo, hi] = { pen: [1, 16], hl: [10, 60], eraser: [5, 60], tape: [20, 110] }[tool], out = h('output', num(p.s));
       const all = colors && [...colors, ...prefs.custom], picker = h('input', { type: 'color', value: '#2f6bff', 'aria-label': t('custom'), onchange: e => { const v = e.target.value; prefs.custom = [v, ...prefs.custom.filter(x => x !== v)].slice(0, 8); set('c', v); } });
       return opts.replaceChildren(h('div.panel', h('h2', t(tool)),
         styles && seg(styles.map(k => [k, t(k)]), p.k || styles[0], v => { p.k = v; savePrefs(); }, t(tool)),
-        h('label.slide', h('span', t('thickness'), out), h('input', { type: 'range', min: lo, max: hi, value: p.s, oninput: e => { p.s = +e.target.value; out.textContent = num(p.s); savePrefs(); } })),
+        h('label.slide', h('span', t('thickness'), out), h('input', { type: 'range', min: lo, max: hi, step: tool === 'pen' ? 0.5 : 1, value: p.s, oninput: e => { p.s = +e.target.value; out.textContent = num(p.s); savePrefs(); } })),
         tool === 'eraser' && seg([[false, t('whole')], [true, t('part')]], p.part, v => { p.part = v; savePrefs(); }, t('eraser')),
         colors && h('div.palette', all.map((col, i) => h('button.swatch', { 'aria-label': `${t('color')} ${num(i + 1)}`, 'aria-pressed': String(p.c === col), style: `--c:${tool === 'pen' && i === 0 && dk() ? '#F1F2F6' : col}`, onclick: () => set('c', col) })), h('label.swatch.plus', icon('plus'), picker))));
     }

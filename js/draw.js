@@ -11,11 +11,21 @@ export const STICKERS = ['star', 'heart', 'check', 'question', 'bulb', 'arrow', 
 const FONT = '"Readex Pro", system-ui, sans-serif';
 
 const paths = new WeakMap();
+/** Ballpoint: one even line along the pen's path. Jitter between close points is averaged out; the ends never move, so the tip never trails. */
+function linePath(it) {
+  let p = paths.get(it); if (p) return p;
+  let q = it.pts; const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 4;
+  for (let n = 0; n < 2; n++) q = q.map((b, i) => { const a = q[i - 1], z = q[i + 1]; return a && z && near(a, b) && near(b, z) ? [(a[0] + 2 * b[0] + z[0]) / 4, (a[1] + 2 * b[1] + z[1]) / 4] : b; });
+  p = new Path2D(); p.moveTo(q[0][0], q[0][1]);
+  for (let i = 1; i < q.length - 1; i++) p.quadraticCurveTo(q[i][0], q[i][1], (q[i][0] + q[i + 1][0]) / 2, (q[i][1] + q[i + 1][1]) / 2);
+  const e = q.at(-1); p.lineTo(e[0] + (q.length < 2 ? 0.01 : 0), e[1]);
+  paths.set(it, p); return p;
+}
 function strokePath(it) {
   let p = paths.get(it);
   if (p) return p;
   const hl = it.t === 'hl', real = it.pen === true;
-  const o = getStroke(it.pts, { size: it.s, thinning: hl ? 0 : { fountain: 0.72, pencil: 0.2 }[it.k] ?? 0.35, smoothing: 0.5, streamline: 0.35, simulatePressure: !hl && !real, last: it.live !== true });
+  const o = getStroke(it.pts, { size: it.s, thinning: hl ? 0 : { fountain: 0.72, pencil: 0.2 }[it.k] ?? 0.35, smoothing: 0.5, streamline: 0.2, simulatePressure: !hl && !real, last: true });
   p = new Path2D();
   if (o.length) {
     p.moveTo(o[0][0], o[0][1]);
@@ -179,6 +189,7 @@ export function drawItem(c, it, dark) {
     c.globalAlpha = it.t === 'hl' ? 0.4 : it.k === 'pencil' ? 0.62 : 1;
     if (it.t === 'hl' && it.k && it.k !== 'solid') { c.globalAlpha = 1; drawRule(c, it, col); return; }
     if (it.shape) { c.strokeStyle = col; c.lineWidth = it.s * 0.8; c.lineJoin = c.lineCap = 'round'; c.beginPath(); it.pts.forEach((p, i) => i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])); c.stroke(); }
+    else if (it.t === 'pen' && (it.k || 'ball') === 'ball') { c.strokeStyle = col; c.lineWidth = it.s * 0.8; c.lineJoin = c.lineCap = 'round'; c.stroke(linePath(it)); }
     else { c.fillStyle = col; c.fill(strokePath(it)); }
     c.globalAlpha = 1;
   } else if (it.t === 'img') {
