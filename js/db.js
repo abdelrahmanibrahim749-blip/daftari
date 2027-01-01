@@ -84,8 +84,20 @@ function check(head) {
     if (n.recs != null) list(n.recs, r => { str(r, ['file']); nums(r, 'at', 'dur'); });
     if (n.thumb && !/^data:image\/(jpeg|png);base64,[a-z0-9+/=]+$/i.test(n.thumb)) delete n.thumb;
   });
-  list(head.pages, p => { str(p, ['id', 'nb'], ['paper']); nums(p, 'w', 'h', 'y', 'm'); list(p.items, i => { str(i, ['t'], ['c', 'text', 'k']); nums(i, 's', 'x', 'y', 'w', 'h'); }); });
-  list(head.cards, c => { str(c, ['id', 'nb', 'front', 'back']); });
+  const range = (v, lo, hi) => { if (!(Number.isFinite(v) && v >= lo && v <= hi)) bad(); };
+  const item = i => {
+    str(i, ['t'], ['c', 'text', 'k', 'file']); for (const k of ['s', 'x', 'y', 'w', 'h', 'x1', 'y1', 'x2', 'y2']) if (i[k] != null) range(i[k], -1e5, 1e5);
+    if (i.t === 'pen' || i.t === 'hl') { if (!i.pts?.length) bad(); list(i.pts, p => { if (!Array.isArray(p)) bad(); range(p[0], -1e5, 1e5); range(p[1], -1e5, 1e5); }); }
+  };
+  list(head.pages, p => {
+    str(p, ['id', 'nb'], ['paper']); range(p.w, 1, 5000); range(p.h, 1, 1e5);
+    if (p.y != null) range(p.y, 1900, 3000); if (p.m != null) range(p.m, 0, 11);
+    // One damaged drawing must not cost someone the whole backup.
+    list(p.items, () => {}); p.items = p.items.filter(i => { try { item(i); return true; } catch { return false; } });
+  });
+  list(head.cards, c => { str(c, ['id', 'nb', 'front', 'back']); nums(c, 'due', 'created'); c.due ??= 0; c.box = Number.isInteger(c.box) && c.box >= 0 && c.box <= 5 ? c.box : 0; });
+  const owner = new Map(head.pages.map(p => [p.id, p.nb]));
+  for (const n of head.notebooks) { n.pageIds = n.pageIds.filter(i => owner.get(i) === n.id); if (!n.pageIds.length) bad(); }
 }
 export async function restore(file) {
   if (await file.slice(0, 8).text() !== MAGIC) throw new Error('not a backup');
@@ -94,8 +106,10 @@ export async function restore(file) {
   check(head);
   let at = 12 + n;
   if (at + head.files.reduce((a, f) => a + f.size, 0) !== file.size) throw new Error('incomplete backup');
+  // Ids are random, so the same id under another notebook is never a real backup.
+  for (const s of ['pages', 'cards']) { const old = new Map((await all(s)).map(v => [v.id, v.nb])); if (head[s].some(v => old.has(v.id) && old.get(v.id) !== v.nb)) throw new Error('bad backup'); }
   for (const f of head.files) {
-    await put('files', { id: f.id, type: f.type, data: await file.slice(at, at + f.size).arrayBuffer() });
+    if (!await get('files', f.id)) await put('files', { id: f.id, type: f.type, data: await file.slice(at, at + f.size).arrayBuffer() });
     at += f.size;
   }
   // Never let an older backup replace a notebook that was edited later.
