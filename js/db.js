@@ -1,0 +1,90 @@
+// Everything lives in IndexedDB on the device.
+const STORES = ['folders', 'notebooks', 'pages', 'files', 'cards'];
+let dbp;
+function open() {
+  return dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open('daftari', 1);
+    r.onupgradeneeded = () => {
+      for (const s of STORES) {
+        const st = r.result.createObjectStore(s, { keyPath: 'id' });
+        if (s === 'pages' || s === 'cards') st.createIndex('nb', 'nb');
+      }
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => { dbp = null; rej(r.error); };
+  });
+}
+const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+export const get = async (s, id) => req((await open()).transaction(s).objectStore(s).get(id));
+export const all = async s => req((await open()).transaction(s).objectStore(s).getAll());
+export const keys = async s => req((await open()).transaction(s).objectStore(s).getAllKeys());
+export const byNb = async (s, nb) => req((await open()).transaction(s).objectStore(s).index('nb').getAll(nb));
+/** ops: [['put', store, value] | ['del', store, id]] applied atomically */
+export async function write(ops) {
+  const db = await open();
+  if (!ops.length) return;
+  return new Promise((res, rej) => {
+    const tx = db.transaction([...new Set(ops.map(o => o[1]))], 'readwrite');
+    for (const [k, s, v] of ops) k === 'put' ? tx.objectStore(s).put(v) : tx.objectStore(s).delete(v);
+    tx.oncomplete = () => res();
+    tx.onerror = tx.onabort = () => rej(tx.error || new Error('write failed'));
+  });
+}
+export const put = (s, v) => write([['put', s, v]]);
+export const del = (s, id) => write([['del', s, id]]);
+
+const filesOf = (pages, nbs) => {
+  const ids = new Set(nbs.flatMap(n => (n.recs || []).map(r => r.file)));
+  for (const p of pages) {
+    if (p.pdf) ids.add(p.pdf.file);
+    for (const i of p.items) if (i.file) ids.add(i.file);
+  }
+  return ids;
+};
+export async function deleteNotebook(id) {
+  const [pages, cards] = await Promise.all([byNb('pages', id), byNb('cards', id)]);
+  await write([['del', 'notebooks', id], ...pages.map(p => ['del', 'pages', p.id]), ...cards.map(c => ['del', 'cards', c.id])]);
+}
+/** Remove stored photos and PDFs that no page uses any more. */
+export async function cleanFiles() {
+  const [pages, nbs, ids] = await Promise.all([all('pages'), all('notebooks'), keys('files')]);
+  const used = filesOf(pages, nbs);
+  await write(ids.filter(i => !used.has(i)).map(i => ['del', 'files', i]));
+}
+
+// Backup file: "DAFTARI1" + uint32 header length + JSON header + raw file bytes
+const MAGIC = 'DAFTARI1';
+export async function backup() {
+  const head = {}; const parts = [];
+  for (const s of STORES) if (s !== 'files') head[s] = await all(s);
+  head.files = [];
+  for (const id of filesOf(head.pages, head.notebooks)) {
+    const f = await get('files', id);
+    if (!f) continue;
+    head.files.push({ id, type: f.type, size: f.data.byteLength });
+    parts.push(new Blob([f.data]));
+  }
+  const json = new TextEncoder().encode(JSON.stringify(head));
+  const len = new DataView(new ArrayBuffer(4)); len.setUint32(0, json.length);
+  return new Blob([MAGIC, len.buffer, json, ...parts], { type: 'application/octet-stream' });
+}
+export async function restore(file) {
+  if (await file.slice(0, 8).text() !== MAGIC) throw new Error('not a backup');
+  const n = new DataView(await file.slice(8, 12).arrayBuffer()).getUint32(0);
+  const head = JSON.parse(await file.slice(12, 12 + n).text());
+  let at = 12 + n;
+  if (at + head.files.reduce((a, f) => a + f.size, 0) !== file.size) throw new Error('incomplete backup');
+  for (const f of head.files) {
+    await put('files', { id: f.id, type: f.type, data: await file.slice(at, at + f.size).arrayBuffer() });
+    at += f.size;
+  }
+  // Never let an older backup replace a notebook that was edited later.
+  const mine = new Map((await all('notebooks')).map(n => [n.id, n]));
+  const take = new Set(head.notebooks.filter(n => !mine.has(n.id) || mine.get(n.id).updated <= n.updated).map(n => n.id));
+  const ops = head.folders.map(f => ['put', 'folders', f]);
+  for (const n of head.notebooks) if (take.has(n.id)) ops.push(['put', 'notebooks', n]);
+  for (const s of ['pages', 'cards']) for (const v of head[s]) if (take.has(v.nb)) ops.push(['put', s, v]);
+  await write(ops);
+  return take.size;
+}
